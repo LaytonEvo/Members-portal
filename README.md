@@ -1,0 +1,65 @@
+# Evolution Golf portal monitor
+
+A report-only daily check of the members portal. It reads the portal and the
+public shop, records what it finds, and tells you if anything needs attention.
+**It never changes anything on the portal.**
+
+## What it checks, every morning at 06:30 UK time
+
+| Check | Source |
+| --- | --- |
+| Member deals where the shop price is now the same as or lower than the member price | Reporting API + public shop |
+| Member deals where the RRP in the portal no longer matches the shop | Reporting API + public shop |
+| Deals sold out on the shop, or whose product page has gone | Reporting API + public shop |
+| Deals past their end date, or with a saving under the minimum | Reporting API |
+| Stored RRP that matches no Shopify price | Agent API (GET) |
+| Is an instant deal live? | Agent API (GET) |
+| Giveaway and monthly reward set up for this month (and next month from the 20th) | Agent API (GET) |
+| Member numbers, joins and cancellations | Reporting API |
+
+## Safety
+
+- `monitor/portal.py` is the only code that talks to the portal and it can only
+  send GET. A test fails the build if a write call is ever added to it.
+- A rejected key (401/403) stops that call at once: no retries, no workarounds.
+- API keys are read from environment variables and never logged.
+- Member prices are stored in the database and served only behind
+  `DASHBOARD_TOKEN`. Alert messages carry counts only.
+
+## How it stays running
+
+Two Railway services share one Postgres database.
+
+- **web** (always on): every minute it asks "has today's run succeeded?". If
+  not, it claims the run in the database and does it. Failed runs are retried
+  after 5, 15 and 45 minutes. A run that dies mid-way (crash, redeploy) stops
+  heartbeating, is marked failed and retried. All state is in the database, so
+  a restart loses nothing.
+- **watchdog** (cron, hourly): a separate process that reads the run log and
+  probes the web service from outside. It alerts if there has been no
+  successful run for 26 hours or the web service is down, and says when it has
+  recovered. The web service in turn reports if the watchdog stops checking in.
+
+`GET /health` returns 200 when everything is on time and 503 with the reason
+when it is not, so any uptime monitor can watch it too.
+
+## Settings (environment variables)
+
+| Variable | Needed | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | yes | Postgres |
+| `REPORTING_API_KEY` | yes | Portal reporting API (read-only key) |
+| `AGENT_API_KEY` | optional | Instant deal, giveaway, reward and stored-RRP checks. Used for GET only. Without it those checks are skipped and the report says so. |
+| `ALERT_WEBHOOK_URL` | recommended | Slack incoming webhook for the morning summary and alerts |
+| `DASHBOARD_TOKEN` | for the API | Bearer token for `/api/report/latest` and `/api/runs` |
+| `WEB_HEALTH_URL` | watchdog | Full URL of the web service `/health/live` |
+| `MIN_SAVING_PCT` | optional | Minimum member saving, default 15 |
+| `RUN_AT` | optional | Daily run time, UK time, default `06:30` |
+
+## Run locally
+
+    pip install -r requirements-dev.txt
+    pytest
+    python -m monitor.run_once    # one read-only pass, prints a summary, stores nothing
+
+Watchdog start command on Railway: `python -m monitor.watchdog`
