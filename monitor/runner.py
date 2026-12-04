@@ -129,6 +129,8 @@ def health(now: datetime | None = None) -> dict:
     """Is the daily job running on time, and is the watchdog watching?"""
     now = now or utcnow()
     problems = []
+    if not settings.reporting_api_key and not settings.web_health_url:  # web service only
+        problems.append("REPORTING_API_KEY is not set")
     ls = last_success(DAILY)
     daily_age = (now - aware(ls.finished_at)).total_seconds() / 3600 if ls else None
     if daily_age is None:

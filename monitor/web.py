@@ -18,6 +18,8 @@ log = logging.getLogger("monitor.web")
 
 
 def scheduler_pass() -> str:
+    if not settings.reporting_api_key:
+        return "not configured"  # do not burn the day's attempts on a missing key
     now_local = datetime.now(settings.tz)
     slot = runner.current_slot(now_local)
     result = runner.tick(now_local, daily.run_daily)
@@ -30,7 +32,7 @@ async def scheduler_loop():
     while True:
         try:
             result = await asyncio.to_thread(scheduler_pass)
-            if result not in ("not due", "nothing to do"):
+            if result not in ("not due", "nothing to do", "not configured"):
                 log.info("scheduler: %s", result)
         except Exception:
             log.exception("scheduler pass crashed; will try again")
