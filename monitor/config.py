@@ -26,6 +26,7 @@ class Settings:
     agent_api_key: str = os.environ.get("AGENT_API_KEY", "")  # optional; used for GET only
     database_url: str = _db_url()
     dashboard_token: str = os.environ.get("DASHBOARD_TOKEN", "")
+    dashboard_password: str = os.environ.get("DASHBOARD_PASSWORD", "")
     alert_webhook_url: str = os.environ.get("ALERT_WEBHOOK_URL", "")
     web_health_url: str = os.environ.get("WEB_HEALTH_URL", "")
     tz: ZoneInfo = ZoneInfo(os.environ.get("TZ_NAME", "Europe/London"))

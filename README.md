@@ -51,6 +51,7 @@ when it is not, so any uptime monitor can watch it too.
 | `REPORTING_API_KEY` | yes | Portal reporting API (read-only key) |
 | `AGENT_API_KEY` | optional | Instant deal, giveaway, reward and stored-RRP checks. Used for GET only. Without it those checks are skipped and the report says so. |
 | `ALERT_WEBHOOK_URL` | recommended | Slack incoming webhook for the morning summary and alerts |
+| `DASHBOARD_PASSWORD` | for the dashboard | Shared password for the dashboard at `/`. Changing it signs everyone out. |
 | `DASHBOARD_TOKEN` | for the API | Bearer token for `/api/report/latest` and `/api/runs` |
 | `WEB_HEALTH_URL` | watchdog | Full URL of the web service `/health/live` |
 | `MIN_SAVING_PCT` | optional | Minimum member saving, default 15 |

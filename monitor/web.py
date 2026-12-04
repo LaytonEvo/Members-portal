@@ -8,7 +8,7 @@ from datetime import datetime
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from sqlalchemy import select
 
-from . import daily, runner
+from . import daily, dashboard, runner
 from .config import settings
 from .db import Finding, JobRun, aware, get_engine, session
 
@@ -48,6 +48,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Evolution Golf portal monitor", lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+app.include_router(dashboard.router)
 
 
 def auth(authorization: str = Header(default="")):
