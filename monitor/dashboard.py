@@ -26,7 +26,7 @@ _fails: dict[str, list[float]] = defaultdict(list)  # login attempts per address
 
 # check -> (heading, what to do)
 CHECKS = {
-    "deal_no_saving": ("No saving for members", "Shop price is at or below the member price. Reprice or retire."),
+    "deal_no_saving": ("No saving for members", "Shop price is at or below the member price shown. Members are not overcharged, but get no saving."),
     "deal_sold_out": ("Sold out but still showing", "Sold out on the shop. Retire or restock."),
     "deal_product_gone": ("Product page missing", "The shop page no longer exists. Retire the deal."),
     "deal_ended": ("Past end date", "Deal should have ended. Retire it."),
