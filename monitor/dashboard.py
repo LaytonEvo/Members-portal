@@ -15,9 +15,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import select
 
-from . import runner
+from . import portal_write, runner
 from .config import settings
-from .db import Finding, JobRun, aware, session
+from .db import Action, Finding, JobRun, aware, session
 
 router = APIRouter()
 COOKIE = "evo_session"
@@ -44,6 +44,8 @@ CHECKS = {
     "instant_deals_stale": ("Old instant deals still marked active", "Housekeeping only."),
     "agent_list_short": ("Deal list is capped", "The portal's write API lists fewer deals than are live."),
 }
+OFFERS = {"deal_sold_out": "retire", "deal_product_gone": "retire", "deal_no_saving": "retire",
+          "deal_ended": "retire", "deal_stored_rrp_wrong": "fix_rrp"}
 SEV = {"action": ("Needs action", "#B3261E", "#FCEEEC"), "warning": ("Warnings", "#8A5A00", "#FFF4DD"),
        "info": ("Notes", "#3B5B7A", "#EAF1F8")}
 
@@ -68,6 +70,9 @@ td.t{white-space:normal;min-width:220px}th{font-size:12px;color:#66706A;font-wei
 .s-failed{color:#B3261E;font-weight:600}.s-running{color:#8A5A00;font-weight:600}
 .login{max-width:340px;margin:12vh auto;background:#fff;border:1px solid #E1E5E1;border-radius:12px;padding:24px}
 input,button{font:inherit;width:100%;padding:10px;border-radius:8px;border:1px solid #C9CFCA;margin-top:10px}
+.btn{display:inline-block;padding:5px 10px;border-radius:8px;background:#1F5E3B;color:#fff;text-decoration:none;
+font-size:13px;font-weight:600}.box{max-width:560px;margin:6vh auto;background:#fff;border:1px solid #E1E5E1;
+border-radius:12px;padding:24px}.box td,.box th{white-space:normal}
 button{background:#1F5E3B;color:#fff;border:0;font-weight:600;cursor:pointer}.err{color:#B3261E;font-size:14px}
 """
 
@@ -146,30 +151,52 @@ def _money(v) -> str:
     return f"£{v:,.2f}".replace(".00", "") if isinstance(v, (int, float)) else "–"
 
 
-def _rows(check: str, items: list[Finding]) -> str:
+def _csrf(request: Request) -> str:
+    return hmac.new(settings.dashboard_password.encode(), ("csrf:" + request.cookies.get(COOKIE, "")).encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _action_cell(f: Finding, done: dict) -> str:
+    kind = OFFERS.get(f.check)
+    d = f.detail or {}
+    if not kind or not d.get("deal_id"):
+        return "<td>"
+    st = done.get((d["deal_id"], kind))
+    if st in ("confirmed", "sending", "unclear"):
+        return f"<td class='s-{'success' if st == 'confirmed' else 'running'}'>{'Done' if st == 'confirmed' else 'Check'}"
+    if not settings.writes_enabled:
+        return "<td class=muted>by hand"
+    if kind == "fix_rrp" and len(d.get("shopify_prices") or []) != 1:
+        return "<td class=muted>by hand"
+    return f"<td><a class=btn href='/action?finding={f.id}'>{e(portal_write.KINDS[kind])}</a>"
+
+
+def _rows(check: str, items: list[Finding], done: dict | None = None) -> str:
     """Table for one group of findings."""
+    done = done or {}
     priced = check in ("deal_no_saving", "deal_rrp_drift")
     head = ("<th>Deal<th>Option<th class=num>Portal RRP<th class=num>Member<th class=num>Shop now"
-            if priced else "<th>Item<th>Detail")
+            if priced else "<th>Item<th>Detail") + "<th>"
     out = []
     for f in items:
         d = f.detail or {}
         name = e(f.title.split(": ")[0]) if ": " in f.title else e(f.title)
         if priced:
             vs = d.get("variants", [])
-            for v in vs[:3]:
+            for i, v in enumerate(vs[:3]):
                 out.append(f"<tr><td class=t>{name}<td>{e(str(v.get('variant') or '').replace('Default Title', ''))}"
                            f"<td class=num>{_money(v.get('rrp'))}<td class=num>{_money(v.get('member_price'))}"
-                           f"<td class=num>{_money(v.get('public_price'))}")
+                           f"<td class=num>{_money(v.get('public_price'))}"
+                           + (_action_cell(f, done) if i == 0 else "<td>"))
             if len(vs) > 3:
-                out.append(f"<tr><td class=t>{name}<td colspan=4 class=muted>and {len(vs) - 3} more option{'s' if len(vs) > 4 else ''}")
+                out.append(f"<tr><td class=t>{name}<td colspan=4 class=muted>and {len(vs) - 3} more option{'s' if len(vs) > 4 else ''}<td>")
         elif check == "deal_stored_rrp_wrong":
             out.append(f"<tr><td class=t>{name}<td>Stored {_money(d.get('rrp'))}, shop "
-                       f"{e(', '.join(_money(p) for p in d.get('shopify_prices', [])))}")
+                       f"{e(', '.join(_money(p) for p in d.get('shopify_prices', [])))}" + _action_cell(f, done))
         else:
             rest = f.title.split(": ", 1)[1] if ": " in f.title else ""
             extra = d.get("month") or d.get("last_ended") or d.get("ends_at") or ""
-            out.append(f"<tr><td class=t>{name}<td class=t>{e(rest)} <span class=muted>{e(str(extra)[:16])}</span>")
+            out.append(f"<tr><td class=t>{name}<td class=t>{e(rest)} <span class=muted>{e(str(extra)[:16])}</span>" + _action_cell(f, done))
     return f"<div class=scroll><table><tr>{head}</tr>{''.join(out)}</table></div>"
 
 
@@ -183,6 +210,10 @@ def dashboard(request: Request):
         findings = list(s.scalars(select(Finding).where(Finding.run_id == run.id))) if run else []
         history = list(s.scalars(select(JobRun).where(JobRun.job == runner.DAILY)
                                  .order_by(JobRun.id.desc()).limit(14)))
+        actions = list(s.scalars(select(Action).order_by(Action.id.desc()).limit(50)))
+    done = {}
+    for a in reversed(actions):
+        done[(a.deal_id, a.kind)] = a.status
     status = ("<span class='pill ok'>Checks running on time</span>" if h["ok"] else
               f"<span class='pill bad'>Problem: {e('; '.join(h['problems']))}</span>")
     body = [f"<div class=wrap><header><div><h1>Members portal</h1>"
@@ -218,11 +249,23 @@ def dashboard(request: Request):
                 title, hint = CHECKS.get(k, (k.replace("_", " ").capitalize(), ""))
                 body.append(f"<details class=card><summary><span class=n style='background:{bg};color:{fg}'>"
                             f"{len(groups[k])}</span><span class=what>{e(title)}<small>{e(hint)}</small></span>"
-                            f"<span class=muted>show</span></summary>{_rows(k, groups[k])}</details>")
+                            f"<span class=muted>show</span></summary>{_rows(k, groups[k], done)}</details>")
         if not findings:
             body.append("<h2>Nothing needs attention</h2>")
         if sm.get("skipped"):
             body.append(f"<p class=muted>Skipped: {e('; '.join(sm['skipped']))}</p>")
+    if actions:
+        body.append("<h2>Changes made to the portal</h2><div class=card><div class=scroll style='border:0'><table>"
+                    "<tr><th>When<th>Deal<th>Change<th>By<th>Result<th>Note</tr>")
+        for a in actions:
+            cls = {"confirmed": "success", "failed": "failed"}.get(a.status, "running")
+            change = ", ".join(f"{k} → {v}" for k, v in a.payload.items())
+            body.append(f"<tr><td>{_when(a.requested_at)}<td class=t>{e(a.title)}<td>{e(change)}"
+                        f"<td>{e(a.approved_by)}<td class='s-{cls}'>{e(a.status)}<td class=t>{e(a.error or '')}")
+        body.append("</table></div></div>")
+    elif not settings.writes_enabled:
+        body.append("<p class=muted>Changes from this dashboard are switched off, so fixes are made by hand in the "
+                    "portal for now.</p>")
     body.append("<h2>Check history</h2><div class=card><div class=scroll style='border:0'><table>"
                 "<tr><th>Day<th>Attempt<th>Result<th>Finished<th class=num>Action<th class=num>Warnings<th>Error</tr>")
     for r in history:
@@ -234,3 +277,76 @@ def dashboard(request: Request):
                 f"{_when(datetime.fromisoformat(h['watchdog_last_checkin'])) if h['watchdog_last_checkin'] else 'never'}"
                 f"</p></div>")
     return page("Members portal dashboard", "".join(body))
+
+
+def _box(title: str, inner: str, status: int = 200) -> HTMLResponse:
+    r = page(title, f"<div class=wrap><div class=box><h1>{e(title)}</h1>{inner}"
+                    f"<p><a href=/>Back to dashboard</a></p></div></div>")
+    r.status_code = status
+    return r
+
+
+def _finding(fid: str):
+    if not fid.isdigit():
+        return None, None
+    run = runner.last_success(runner.DAILY)
+    with session() as s:
+        f = s.get(Finding, int(fid))
+    # only findings from the latest check can be acted on: older ones may be out of date
+    if not f or not run or f.run_id != run.id or f.check not in OFFERS or not (f.detail or {}).get("deal_id"):
+        return None, None
+    return f, OFFERS[f.check]
+
+
+@router.get("/action")
+def action_preview(request: Request, finding: str = ""):
+    """Shows exactly what will change. Nothing is sent from this page load."""
+    if not signed_in(request):
+        return RedirectResponse("/login", status_code=303)
+    f, kind = _finding(finding)
+    if not f:
+        return _box("Not available", "<p>This item is no longer in the latest check.</p>", 404)
+    name = f.title.split(": ")[0]
+    try:
+        payload = portal_write.build_payload(kind, f.detail)
+    except portal_write.WriteRefused as ex:
+        return _box("Fix by hand", f"<p>{e(str(ex))}</p>", 400)
+    d = f.detail
+    if kind == "retire":
+        now, after = "Active, shown to members", "Inactive, hidden from members"
+        note = "The deal is hidden, not deleted. It can be switched back on in the portal."
+    else:
+        now, after = f"RRP {_money(d.get('rrp'))}", f"RRP {_money(payload['rrp'])}"
+        note = "Only the RRP shown against the deal changes. The member price is not touched."
+    off = "" if settings.writes_enabled else "<p class=err>Changes are switched off, so this cannot be sent yet.</p>"
+    return _box(portal_write.KINDS[kind], f"""<p><b>{e(name)}</b></p>
+<p class=muted>Why: {e(f.title.split(": ", 1)[-1])}</p>
+<table><tr><th>Now<th>After</tr><tr><td>{e(now)}<td><b>{e(after)}</b></tr></table>
+<p class=muted>{e(note)}</p>{off}
+<form method=post action=/action><input type=hidden name=finding value={f.id}>
+<input type=hidden name=csrf value={_csrf(request)}>
+<input name=who placeholder="Your name" required maxlength=60>
+<button {'disabled' if off else ''}>Approve and send to the portal</button></form>""")
+
+
+@router.post("/action")
+async def action_send(request: Request):
+    if not signed_in(request):
+        return RedirectResponse("/login", status_code=303)
+    form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")).items()}
+    if not hmac.compare_digest(form.get("csrf", ""), _csrf(request)):
+        return _box("Not sent", "<p>The form expired. Go back and try again.</p>", 400)
+    f, kind = _finding(form.get("finding", ""))
+    if not f:
+        return _box("Not available", "<p>This item is no longer in the latest check.</p>", 404)
+    try:
+        act = portal_write.apply(kind, f.detail["deal_id"], f.title.split(": ")[0], f.check, f.detail,
+                                 form.get("who", "").strip())
+    except portal_write.WriteRefused as ex:
+        return _box("Not sent", f"<p>{e(str(ex))}</p>", 400)
+    if act.status == "confirmed":
+        return _box("Done", f"<p>The portal confirmed the change to <b>{e(act.title)}</b>.</p>")
+    if act.status == "failed":
+        return _box("Refused by the portal", f"<p>Nothing was changed. The portal said: {e(act.error or '')}</p>")
+    return _box("Please check this one", f"<p>{e(act.error or '')}</p><p>It has not been sent again. Look at "
+                f"<b>{e(act.title)}</b> in the portal to see whether the change was made.</p>")

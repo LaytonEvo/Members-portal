@@ -26,6 +26,19 @@ public shop, records what it finds, and tells you if anything needs attention.
 - Member prices are stored in the database and served only behind
   `DASHBOARD_TOKEN`. Alert messages carry counts only.
 
+## Changes to the portal (off by default)
+
+The dashboard can send two changes, each only when a signed-in person approves
+one deal on a preview page: retire a member deal (set it inactive) and correct
+a deal's display RRP. Code: `monitor/portal_write.py`.
+
+- Off unless `WRITES_ENABLED=1` is set on the web service.
+- Scheduled jobs never write. `monitor/portal.py` stays GET-only.
+- Every attempt is logged in the `actions` table before it is sent, with who
+  approved it, what was sent and what the portal replied.
+- Never retried automatically. If the result is unclear it says so.
+- At most `MAX_WRITES_PER_DAY` (default 30) in 24 hours.
+
 ## How it stays running
 
 Two Railway services share one Postgres database.

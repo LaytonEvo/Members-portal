@@ -49,6 +49,25 @@ class Finding(Base):
     detail: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
+class Action(Base):
+    """Audit log of every change sent to the portal from the dashboard."""
+    __tablename__ = "actions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    deal_id: Mapped[int] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(Text)
+    check: Mapped[str] = mapped_column(String(40))
+    payload: Mapped[dict] = mapped_column(JSON)
+    before: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    approved_by: Mapped[str] = mapped_column(String(60))
+    status: Mapped[str] = mapped_column(String(12))  # sending | confirmed | failed | unclear
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class AlertState(Base):
     """One row per alert key, so the same problem is not re-sent every few minutes."""
     __tablename__ = "alert_state"

@@ -40,6 +40,9 @@ class Settings:
     watchdog_stale_hours: float = _f("WATCHDOG_STALE_HOURS", 3)
     # Deal rules (placeholders until the business confirms them).
     min_saving_pct: float = _f("MIN_SAVING_PCT", 15)
+    # Changes to the portal: off unless switched on, and capped per day.
+    writes_enabled: bool = os.environ.get("WRITES_ENABLED", "0") == "1"
+    max_writes_per_day: int = int(os.environ.get("MAX_WRITES_PER_DAY", 30))
     check_shopify: bool = os.environ.get("CHECK_SHOPIFY", "1") == "1"
 
 
