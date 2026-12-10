@@ -68,6 +68,12 @@ class ReadOnlyPortal:
             raise PortalError("AGENT_API_KEY is not set")
         return self._get(f"{AGENT_PATHS['member_deals']}/{int(deal_id)}", settings.agent_api_key).get("deal", {})
 
+    def agent_instant_deal(self, deal_id: int) -> dict:
+        """One instant deal by id (GET)."""
+        if not settings.agent_api_key:
+            raise PortalError("AGENT_API_KEY is not set")
+        return self._get(f"{AGENT_PATHS['instant_deals']}/{int(deal_id)}", settings.agent_api_key).get("deal", {})
+
     def agent(self, name: str, **params) -> dict:
         if not settings.agent_api_key:
             raise PortalError("AGENT_API_KEY is not set")

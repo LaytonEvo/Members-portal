@@ -37,6 +37,16 @@ signed-in person approves one deal on a preview page. Code: `monitor/portal_writ
 | Refresh from Shopify | `POST {id}/refresh` | RRP out of date, page missing |
 | Refresh and reset RRP | `POST {id}/refresh` with `reset_rrp` | stored RRP wrong |
 
+Two more pages use the same form, preview, named approval steps:
+
+- **Instant deals** (`/instant`): create one from a shop product link, edit one
+  that has not started, hide or show one. Creation sends an `Idempotency-Key`,
+  so a repeat cannot make a second deal. `allow_below_cost` can never be sent.
+- **Giveaways** (`/giveaway`): save a month's campaign. Each one gets terms built
+  from the template in `monitor/terms.py`. A giveaway cannot be set live until
+  its terms have no gaps; complete terms for a live or closed giveaway are
+  public at `/terms/YYYY-MM`.
+
 The approver's name is sent as `X-Actor` so it appears in the portal's audit log.
 After an unclear reply the deal is read back (GET) to see whether the change landed.
 

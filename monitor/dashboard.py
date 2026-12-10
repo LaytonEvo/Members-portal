@@ -50,6 +50,9 @@ OFFERS = {"deal_sold_out": ["retire"], "deal_product_gone": ["refresh", "retire"
 SEV = {"action": ("Needs action", "#B3261E", "#FCEEEC"), "warning": ("Warnings", "#8A5A00", "#FFF4DD"),
        "info": ("Notes", "#3B5B7A", "#EAF1F8")}
 
+NAV = ("<div class=nav><a href=/>Member deals</a> · <a href=/instant>Instant deals</a> · "
+       "<a href=/giveaway>Giveaways</a> · <a href=/logout>Sign out</a></div>")
+
 CSS = """
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
 background:#F5F6F4;color:#1C2420}a{color:#1F5E3B}.wrap{max-width:1120px;margin:0 auto;padding:20px 16px 60px}
@@ -69,6 +72,10 @@ th,td{text-align:left;padding:8px 14px;border-bottom:1px solid #EEF0EE;white-spa
 td.t{white-space:normal;min-width:220px}th{font-size:12px;color:#66706A;font-weight:600}
 .num{text-align:right;font-variant-numeric:tabular-nums}.s-success{color:#1F5E3B;font-weight:600}
 .s-failed{color:#B3261E;font-weight:600}.s-running{color:#8A5A00;font-weight:600}
+button[disabled]{opacity:.4;cursor:not-allowed}.nav{font-size:14px;margin-top:4px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:4px 14px}
+label{display:block;font-size:13px;color:#66706A;margin-top:8px}select{font:inherit;width:100%;padding:10px;border-radius:8px;
+border:1px solid #C9CFCA;margin-top:10px;background:#fff}label input,label select{margin-top:4px}
+.terms li{margin:10px 0}.terms h1{font-size:20px;margin:16px 0}mark{background:#FFE9A8}
 .login{max-width:340px;margin:12vh auto;background:#fff;border:1px solid #E1E5E1;border-radius:12px;padding:24px}
 input,button{font:inherit;width:100%;padding:10px;border-radius:8px;border:1px solid #C9CFCA;margin-top:10px}
 .btn{display:inline-block;padding:5px 10px;border-radius:8px;background:#1F5E3B;color:#fff;text-decoration:none;
@@ -220,8 +227,7 @@ def dashboard(request: Request):
     status = ("<span class='pill ok'>Checks running on time</span>" if h["ok"] else
               f"<span class='pill bad'>Problem: {e('; '.join(h['problems']))}</span>")
     body = [f"<div class=wrap><header><div><h1>Members portal</h1>"
-            f"<div class=muted>Last check {_when(run.finished_at) if run else 'never'} · read only · "
-            f"<a href=/logout>Sign out</a></div></div>{status}</header>"]
+            f"<div class=muted>Last check {_when(run.finished_at) if run else 'never'}</div>{NAV}</div>{status}</header>"]
     if not run:
         body.append("<p>No check has finished yet. The first one runs within a minute of the keys being set.</p>")
     else:
