@@ -42,10 +42,11 @@ CHECKS = {
     "shop_unreachable": ("Shop check incomplete", "Some products could not be read from the shop."),
     "check_skipped": ("Check skipped", "A check could not run."),
     "instant_deals_stale": ("Old instant deals still marked active", "Housekeeping only."),
+    "portal_flag": ("Flagged by the portal's own check", "What the portal's daily Shopify check found."),
     "agent_list_short": ("Deal list is capped", "The portal's write API lists fewer deals than are live."),
 }
-OFFERS = {"deal_sold_out": "retire", "deal_product_gone": "retire", "deal_no_saving": "retire",
-          "deal_ended": "retire", "deal_stored_rrp_wrong": "fix_rrp"}
+OFFERS = {"deal_sold_out": ["retire"], "deal_product_gone": ["refresh", "retire"], "deal_no_saving": ["retire"],
+          "deal_ended": ["retire"], "deal_stored_rrp_wrong": ["refresh_rrp"], "deal_rrp_drift": ["refresh"]}
 SEV = {"action": ("Needs action", "#B3261E", "#FCEEEC"), "warning": ("Warnings", "#8A5A00", "#FFF4DD"),
        "info": ("Notes", "#3B5B7A", "#EAF1F8")}
 
@@ -157,18 +158,19 @@ def _csrf(request: Request) -> str:
 
 
 def _action_cell(f: Finding, done: dict) -> str:
-    kind = OFFERS.get(f.check)
+    kinds = OFFERS.get(f.check)
     d = f.detail or {}
-    if not kind or not d.get("deal_id"):
+    if not kinds or not d.get("deal_id"):
         return "<td>"
-    st = done.get((d["deal_id"], kind))
-    if st in ("confirmed", "sending", "unclear"):
-        return f"<td class='s-{'success' if st == 'confirmed' else 'running'}'>{'Done' if st == 'confirmed' else 'Check'}"
+    states = [done.get((d["deal_id"], k)) for k in kinds]
+    if "confirmed" in states:
+        return "<td class=s-success>Done"
+    if "sending" in states or "unclear" in states:
+        return "<td class=s-running>Check"
     if not settings.writes_enabled:
         return "<td class=muted>by hand"
-    if kind == "fix_rrp" and len(d.get("shopify_prices") or []) != 1:
-        return "<td class=muted>by hand"
-    return f"<td><a class=btn href='/action?finding={f.id}'>{e(portal_write.KINDS[kind])}</a>"
+    return "<td>" + " ".join(f"<a class=btn href='/action?finding={f.id}&kind={k}'>{e(portal_write.KINDS[k])}</a>"
+                             for k in kinds)
 
 
 def _rows(check: str, items: list[Finding], done: dict | None = None) -> str:
@@ -211,9 +213,10 @@ def dashboard(request: Request):
         history = list(s.scalars(select(JobRun).where(JobRun.job == runner.DAILY)
                                  .order_by(JobRun.id.desc()).limit(14)))
         actions = list(s.scalars(select(Action).order_by(Action.id.desc()).limit(50)))
-    done = {}
+    done = {}  # only changes made since the latest check count as dealing with its findings
     for a in reversed(actions):
-        done[(a.deal_id, a.kind)] = a.status
+        if run and aware(a.requested_at) >= aware(run.finished_at):
+            done[(a.deal_id, a.kind)] = a.status
     status = ("<span class='pill ok'>Checks running on time</span>" if h["ok"] else
               f"<span class='pill bad'>Problem: {e('; '.join(h['problems']))}</span>")
     body = [f"<div class=wrap><header><div><h1>Members portal</h1>"
@@ -259,7 +262,7 @@ def dashboard(request: Request):
                     "<tr><th>When<th>Deal<th>Change<th>By<th>Result<th>Note</tr>")
         for a in actions:
             cls = {"confirmed": "success", "failed": "failed"}.get(a.status, "running")
-            change = ", ".join(f"{k} → {v}" for k, v in a.payload.items())
+            change = portal_write.KINDS.get(a.kind, a.kind)
             body.append(f"<tr><td>{_when(a.requested_at)}<td class=t>{e(a.title)}<td>{e(change)}"
                         f"<td>{e(a.approved_by)}<td class='s-{cls}'>{e(a.status)}<td class=t>{e(a.error or '')}")
         body.append("</table></div></div>")
@@ -286,47 +289,68 @@ def _box(title: str, inner: str, status: int = 200) -> HTMLResponse:
     return r
 
 
-def _finding(fid: str):
+def _finding(fid: str, kind: str):
     if not fid.isdigit():
-        return None, None
+        return None
     run = runner.last_success(runner.DAILY)
     with session() as s:
         f = s.get(Finding, int(fid))
     # only findings from the latest check can be acted on: older ones may be out of date
-    if not f or not run or f.run_id != run.id or f.check not in OFFERS or not (f.detail or {}).get("deal_id"):
-        return None, None
-    return f, OFFERS[f.check]
+    if not f or not run or f.run_id != run.id or kind not in OFFERS.get(f.check, []) or not (f.detail or {}).get("deal_id"):
+        return None
+    return f
+
+
+PREVIEW = {
+    "retire": ("Active, shown to members", "Inactive, hidden from members",
+               "The deal is hidden, not deleted. It can be switched back on in the portal."),
+    "refresh": ("Prices stored when the deal was made", "Today's prices from Shopify",
+                "The portal re-reads the product from Shopify and recalculates the saving. The member price is not "
+                "changed. If the shop now sells below the member price the portal will refuse and nothing changes."),
+    "refresh_rrp": ("Stored prices and the current RRP", "Today's Shopify prices, RRP set to the cheapest shop price",
+                    "The portal re-reads the product from Shopify and resets the RRP shown to members. The member "
+                    "price is not changed."),
+}
 
 
 @router.get("/action")
-def action_preview(request: Request, finding: str = ""):
+def action_preview(request: Request, finding: str = "", kind: str = ""):
     """Shows exactly what will change. Nothing is sent from this page load."""
     if not signed_in(request):
         return RedirectResponse("/login", status_code=303)
-    f, kind = _finding(finding)
+    f = _finding(finding, kind)
     if not f:
         return _box("Not available", "<p>This item is no longer in the latest check.</p>", 404)
     name = f.title.split(": ")[0]
-    try:
-        payload = portal_write.build_payload(kind, f.detail)
-    except portal_write.WriteRefused as ex:
-        return _box("Fix by hand", f"<p>{e(str(ex))}</p>", 400)
-    d = f.detail
-    if kind == "retire":
-        now, after = "Active, shown to members", "Inactive, hidden from members"
-        note = "The deal is hidden, not deleted. It can be switched back on in the portal."
-    else:
-        now, after = f"RRP {_money(d.get('rrp'))}", f"RRP {_money(payload['rrp'])}"
-        note = "Only the RRP shown against the deal changes. The member price is not touched."
+    now, after, note = PREVIEW[kind]
     off = "" if settings.writes_enabled else "<p class=err>Changes are switched off, so this cannot be sent yet.</p>"
     return _box(portal_write.KINDS[kind], f"""<p><b>{e(name)}</b></p>
 <p class=muted>Why: {e(f.title.split(": ", 1)[-1])}</p>
 <table><tr><th>Now<th>After</tr><tr><td>{e(now)}<td><b>{e(after)}</b></tr></table>
 <p class=muted>{e(note)}</p>{off}
 <form method=post action=/action><input type=hidden name=finding value={f.id}>
+<input type=hidden name=kind value={e(kind)}>
 <input type=hidden name=csrf value={_csrf(request)}>
 <input name=who placeholder="Your name" required maxlength=60>
 <button {'disabled' if off else ''}>Approve and send to the portal</button></form>""")
+
+
+def _summary(act: Action) -> str:
+    ch = (act.result or {}).get("changed") or {}
+    if (act.result or {}).get("unchanged"):
+        return "Prices were already up to date, so nothing needed changing."
+    bits = []
+    if ch.get("variants_updated"):
+        bits.append(f"{ch['variants_updated']} price(s) updated")
+    if ch.get("variants_removed"):
+        bits.append(f"{ch['variants_removed']} option(s) removed")
+    if ch.get("variants_added"):
+        bits.append(f"{ch['variants_added']} option(s) added")
+    if ch.get("rrp"):
+        bits.append(f"RRP {_money(ch['rrp'].get('from'))} to {_money(ch['rrp'].get('to'))}")
+    if ch.get("link_updated"):
+        bits.append("product link fixed")
+    return (", ".join(bits) + ".") if bits else ""
 
 
 @router.post("/action")
@@ -336,7 +360,8 @@ async def action_send(request: Request):
     form = {k: v[0] for k, v in parse_qs((await request.body()).decode(errors="replace")).items()}
     if not hmac.compare_digest(form.get("csrf", ""), _csrf(request)):
         return _box("Not sent", "<p>The form expired. Go back and try again.</p>", 400)
-    f, kind = _finding(form.get("finding", ""))
+    kind = form.get("kind", "")
+    f = _finding(form.get("finding", ""), kind)
     if not f:
         return _box("Not available", "<p>This item is no longer in the latest check.</p>", 404)
     try:
@@ -345,8 +370,9 @@ async def action_send(request: Request):
     except portal_write.WriteRefused as ex:
         return _box("Not sent", f"<p>{e(str(ex))}</p>", 400)
     if act.status == "confirmed":
-        return _box("Done", f"<p>The portal confirmed the change to <b>{e(act.title)}</b>.</p>")
+        return _box("Done", f"<p>The portal confirmed the change to <b>{e(act.title)}</b>.</p>"
+                            f"<p>{e(_summary(act))}</p><p class=muted>{e(act.error or '')}</p>")
     if act.status == "failed":
-        return _box("Refused by the portal", f"<p>Nothing was changed. The portal said: {e(act.error or '')}</p>")
+        return _box("Not changed", f"<p>Nothing was changed on <b>{e(act.title)}</b>.</p><p>{e(act.error or '')}</p>")
     return _box("Please check this one", f"<p>{e(act.error or '')}</p><p>It has not been sent again. Look at "
                 f"<b>{e(act.title)}</b> in the portal to see whether the change was made.</p>")

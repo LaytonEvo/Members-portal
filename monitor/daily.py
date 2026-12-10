@@ -22,6 +22,7 @@ def run_daily(beat=lambda: None, portal: ReadOnlyPortal | None = None, shop: Sho
     history = portal.reporting("membership_history", days=7).get("days", [])
     beat()
     findings += checks.check_member_products(products, now)
+    findings += checks.check_portal_flags(products)
 
     if settings.check_shopify:
         findings += checks.check_against_shop(products, shop or Shop(), beat)
@@ -32,7 +33,7 @@ def run_daily(beat=lambda: None, portal: ReadOnlyPortal | None = None, shop: Sho
     if portal.has_agent_key:
         for name, fn in (
             ("agent deal records", lambda: checks.check_agent_deals(
-                portal.agent("member_deals").get("deals", []), len(products))),
+                portal.agent("member_deals", limit=500, status="ACTIVE").get("deals", []), len(products))),
             ("instant deals", lambda: checks.check_instant_deals(
                 portal.agent("instant_deals").get("deals", []), now)),
             ("giveaway and reward calendar", lambda: checks.check_calendar(portal, now_local)),

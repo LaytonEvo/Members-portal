@@ -23,7 +23,8 @@ def test_client_only_sends_get(monkeypatch):
         p.reporting(n)
     for n in portal_mod.AGENT_PATHS:
         p.agent(n)
-    assert set(seen) == {"GET"} and len(seen) == 7
+    p.agent_deal(314)
+    assert set(seen) == {"GET"} and len(seen) == 8
 
 
 def test_no_write_verbs_in_portal_source():

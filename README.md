@@ -28,9 +28,17 @@ public shop, records what it finds, and tells you if anything needs attention.
 
 ## Changes to the portal (off by default)
 
-The dashboard can send two changes, each only when a signed-in person approves
-one deal on a preview page: retire a member deal (set it inactive) and correct
-a deal's display RRP. Code: `monitor/portal_write.py`.
+The dashboard can send three changes to a member deal, each only when a
+signed-in person approves one deal on a preview page. Code: `monitor/portal_write.py`.
+
+| Action | Call | Offered on |
+| --- | --- | --- |
+| Retire deal | `PATCH {id}` with `status: INACTIVE` | sold out, no saving, past end date, page missing |
+| Refresh from Shopify | `POST {id}/refresh` | RRP out of date, page missing |
+| Refresh and reset RRP | `POST {id}/refresh` with `reset_rrp` | stored RRP wrong |
+
+The approver's name is sent as `X-Actor` so it appears in the portal's audit log.
+After an unclear reply the deal is read back (GET) to see whether the change landed.
 
 - Off unless `WRITES_ENABLED=1` is set on the web service.
 - Scheduled jobs never write. `monitor/portal.py` stays GET-only.

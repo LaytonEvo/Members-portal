@@ -44,6 +44,30 @@ def check_member_products(products: list[dict], now: datetime) -> list[dict]:
     return out
 
 
+REASONS = {
+    "member_price_above_live_price": "shop now sells below the member price",
+    "product_not_found": "product deleted on Shopify",
+    "product_not_active": "product is draft or archived on Shopify",
+    "sold_out": "sold out",
+    "no_matching_variants": "none of its variants exist any more",
+    "missing_shopify_product_id": "not linked to a Shopify product",
+    "rrp_above_live_price": "RRP shown is above the shop price",
+    "stored_prices_stale": "stored prices differ from Shopify",
+}
+
+
+def check_portal_flags(products: list[dict]) -> list[dict]:
+    """What the portal's own daily Shopify check says, so the two views can be compared."""
+    out = []
+    for p in products:
+        reasons = p.get("review_reasons") or []
+        if p.get("needs_review") and reasons:
+            out.append(finding("portal_flag", "info",
+                               f"{p['title']}: " + ", ".join(REASONS.get(r, r) for r in reasons),
+                               deal_id=p["deal_id"], reasons=reasons))
+    return out
+
+
 def check_against_shop(products: list[dict], shop: Shop, beat=lambda: None) -> list[dict]:
     """Compare what the portal believes with the live public storefront."""
     out, errors = [], 0

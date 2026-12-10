@@ -94,3 +94,8 @@ def test_watchdog_alerts_once_then_reports_recovery(monkeypatch):
         s.commit()
     watchdog.main()
     assert "recovered" in sent[-1]
+
+
+def test_portal_flags_are_reported():
+    fs = checks.check_portal_flags([prod(), prod(needs_review=True, review_reasons=["sold_out", "new_reason"])])
+    assert len(fs) == 1 and fs[0]["title"] == "Bag: sold out, new_reason"
