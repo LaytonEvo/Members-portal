@@ -51,7 +51,7 @@ SEV = {"action": ("Needs action", "#B3261E", "#FCEEEC"), "warning": ("Warnings",
        "info": ("Notes", "#3B5B7A", "#EAF1F8")}
 
 NAV = ("<div class=nav><a href=/>Member deals</a> · <a href=/instant>Instant deals</a> · "
-       "<a href=/giveaway>Giveaways</a> · <a href=/how>How it works</a> · <a href=/logout>Sign out</a></div>")
+       "<a href=/giveaway>Giveaways</a> · <a href=/rewards>Rewards</a> · <a href=/how>How it works</a> · <a href=/logout>Sign out</a></div>")
 
 CSS = """
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
@@ -176,8 +176,10 @@ def _action_cell(f: Finding, done: dict) -> str:
         return "<td class=s-running>Check"
     if not settings.writes_enabled:
         return "<td class=muted>by hand"
+    reprice = (f" <a class=btn href='/reprice?deal={int(d['deal_id'])}'>Reprice</a>"
+               if f.check in ("deal_no_saving", "deal_low_saving") else "")
     return "<td>" + " ".join(f"<a class=btn href='/action?finding={f.id}&kind={k}'>{e(portal_write.KINDS[k])}</a>"
-                             for k in kinds)
+                             for k in kinds) + reprice
 
 
 def _rows(check: str, items: list[Finding], done: dict | None = None) -> str:

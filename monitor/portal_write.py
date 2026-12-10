@@ -28,7 +28,8 @@ OPS = {
 }
 KINDS = {k: v[0] for k, v in OPS.items()}
 KINDS.update({"instant_create": "Create instant deal", "instant_edit": "Edit instant deal",
-              "giveaway_save": "Save giveaway"})
+              "giveaway_save": "Save giveaway", "reward_save": "Save monthly reward",
+              "deal_reprice": "Change portal price"})
 REPEATABLE = {"refresh", "refresh_rrp"}  # the portal documents these as safe to repeat
 REFUSALS = {
     "member_price_above_live_price": "The shop now sells this below the member price, so refreshing would make "
@@ -152,7 +153,11 @@ MANUAL_OPS = {
     "instant_create": ("POST", "/api/agent/instant-deals"),
     "instant_edit": ("PATCH", "/api/agent/instant-deals/{id}"),
     "giveaway_save": ("PUT", "/api/agent/giveaway"),
+    "reward_save": ("PUT", "/api/agent/monthly-rewards"),
+    "deal_reprice": ("PATCH", "/api/agent/member-deals/{id}"),
 }
+TIERS = ("club_access", "evolution_pro", "annual_pro")
+REWARD_TYPES = ("DISCOUNT", "LOYALTY_POINTS", "SHIPPING_PERK", "COMPETITION_ENTRIES")
 
 
 def _iso(v) -> bool:
@@ -193,6 +198,33 @@ def validate(kind: str, b: dict) -> dict:
             need(k not in b or _iso(b[k]), "Dates must be valid.")
         need("status" not in b or b["status"] in ("ACTIVE", "INACTIVE"), "Unknown status.")
         need("title" not in b or (isinstance(b["title"], str) and b["title"].strip()), "Title cannot be blank.")
+    elif kind == "deal_reprice":
+        need(set(b) == {"member_price"}, "Only the portal price can be changed here.")
+        v = b["member_price"]
+        need(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 20000, "Enter a price in pounds.")
+    elif kind == "reward_save":
+        allowed = {"year", "month", "reward_type", "title", "description", "image_url", "is_active", "values",
+                   "shipping_perk", "discount_type"}
+        need(not set(b) - allowed, "That field cannot be set from the dashboard.")
+        need(_whole(b.get("year"), 2024, 2100) and _whole(b.get("month"), 1, 12), "Month is missing.")
+        need(b.get("reward_type") in REWARD_TYPES, "Choose a reward type.")
+        need(isinstance(b.get("title"), str) and b["title"].strip(), "The title is missing.")
+        vals = b.get("values")
+        need(isinstance(vals, dict) and set(vals) == set(TIERS), "A value is needed for each membership level.")
+        for v in vals.values():
+            need(isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0, "Values must be numbers.")
+            if b["reward_type"] in ("LOYALTY_POINTS", "COMPETITION_ENTRIES"):
+                need(float(v).is_integer(), "Points and entries must be whole numbers.")
+        need(any(v > 0 for v in vals.values()), "At least one value must be above zero.")
+        if b["reward_type"] == "DISCOUNT":
+            need(b.get("discount_type", "FIXED_AMOUNT") in ("FIXED_AMOUNT", "PERCENTAGE"), "Unknown discount type.")
+            cap = 100 if b.get("discount_type") == "PERCENTAGE" else 500
+            need(max(vals.values()) <= cap, f"That voucher value is above the dashboard limit of {cap}.")
+        else:
+            need("discount_type" not in b, "Discount type only applies to vouchers.")
+        need("shipping_perk" not in b or b["reward_type"] == "SHIPPING_PERK", "Shipping text only applies to shipping perks.")
+        need("is_active" not in b or isinstance(b["is_active"], bool), "Bad value.")
+        need("image_url" not in b or str(b["image_url"]).startswith("https://"), "Image link must start with https://")
     else:
         allowed = {"year", "month", "title", "description", "image_url", "status", "close_others"}
         need(not set(b) - allowed, "That field cannot be set from the dashboard.")

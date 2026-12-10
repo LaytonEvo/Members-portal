@@ -97,7 +97,7 @@ def test_terms_gaps_and_public_page():
 def test_pages_need_sign_in():
     setup()
     c = TestClient(app, follow_redirects=False)
-    for path in ("/instant", "/giveaway", "/how", "/giveaway/settings", "/giveaway/terms?ym=2026-12"):
+    for path in ("/instant", "/giveaway", "/how", "/rewards", "/reprice?deal=1", "/giveaway/settings", "/giveaway/terms?ym=2026-12"):
         assert c.get(path).status_code == 303
     assert c.post("/confirm", content="x=1").status_code == 303
 
@@ -155,3 +155,64 @@ def test_how_page_reflects_live_settings():
     assert "Refresh from Shopify" in on and ">On<" in on and "0 of 30" in on
     object.__setattr__(settings, "writes_enabled", False)
     assert ">Off<" in c.get("/how").text
+
+
+REWARD = {"year": 2027, "month": 1, "reward_type": "DISCOUNT", "title": "January voucher",
+          "values": {"club_access": 10, "evolution_pro": 10, "annual_pro": 10}}
+
+
+def test_reward_and_reprice_rules():
+    portal_write.validate("reward_save", dict(REWARD))
+    portal_write.validate("deal_reprice", {"member_price": 99.5})
+    bad_rewards = ({"values": {"club_access": 10}}, {"reward_type": "CASH"}, {"title": ""},
+                   {"values": {"club_access": 600, "evolution_pro": 1, "annual_pro": 1}},
+                   {"discount_type": "PERCENTAGE", "values": {"club_access": 150, "evolution_pro": 1, "annual_pro": 1}},
+                   {"reward_type": "LOYALTY_POINTS", "values": {"club_access": 1.5, "evolution_pro": 1, "annual_pro": 1}},
+                   {"values": {"club_access": 0, "evolution_pro": 0, "annual_pro": 0}}, {"shipping_perk": "x"}, {"winner": 1})
+    for bad in bad_rewards:
+        with pytest.raises(portal_write.WriteRefused):
+            portal_write.validate("reward_save", {**REWARD, **bad})
+    for bad in ({"member_price": 0}, {"member_price": "9"}, {"member_price": 9, "status": "INACTIVE"}, {"rrp": 9}):
+        with pytest.raises(portal_write.WriteRefused):
+            portal_write.validate("deal_reprice", bad)
+
+
+def test_reward_preview_builds_the_request():
+    setup()
+    c = signed_in_client()
+    r = c.post("/rewards/preview", content="ym=2027-01&reward_type=DISCOUNT&title=January+voucher&discount_type=FIXED_AMOUNT"
+                                           "&club_access=10&evolution_pro=10&annual_pro=10&is_active=1&shipping_perk=ignored")
+    assert r.status_code == 200 and "£10 / £10 / £10" in r.text
+    import html
+    body = json.loads(html.unescape(r.text.split('name=payload value="')[1].split('"')[0]))["body"]
+    assert body == {**REWARD, "is_active": True, "discount_type": "FIXED_AMOUNT"}
+
+
+def test_reprice_limits_and_two_step_send(monkeypatch):
+    setup()
+    deal = {"id": 7, "title": "Mizuno Bag", "member_price": 119, "link": "https://evolutiongolf.co.uk/products/bag"}
+    monkeypatch.setattr(manage, "_reprice_data", lambda i: (deal, 99.0))
+    c = signed_in_client()
+    assert "£99" in c.get("/reprice?deal=7").text
+    assert c.post("/reprice/preview", content="deal=7&price=105").status_code == 400  # above the shop price
+    assert c.post("/reprice/preview", content="deal=7&price=119").status_code == 400
+    ok = c.post("/reprice/preview", content="deal=7&price=99")
+    assert ok.status_code == 200 and "£84.15" in ok.text and "saving 15%" in ok.text
+    import html
+    from urllib.parse import quote
+    payload = html.unescape(ok.text.split('name=payload value="')[1].split('"')[0])
+    sig = ok.text.split("name=sig value=")[1].split(">")[0]
+    csrf = ok.text.split("name=csrf value=")[1].split(">")[0]
+    calls = []
+    monkeypatch.setattr(portal_write, "send_manual",
+                        lambda *a, **k: calls.append(("patch", a[0], a[1], a[3])) or Action(status="confirmed", title=a[2]))
+    monkeypatch.setattr(portal_write, "apply",
+                        lambda *a, **k: calls.append(("then", a[0], a[1])) or Action(status="confirmed", title=a[2]))
+    done = c.post("/confirm", content=f"payload={quote(payload)}&sig={sig}&csrf={csrf}&who=Layton")
+    assert done.status_code == 200 and "refreshed" in done.text
+    assert calls == [("patch", "deal_reprice", 7, {"member_price": 99.0}), ("then", "refresh", 7)]
+    calls.clear()  # if the price change is refused, the refresh is never sent
+    monkeypatch.setattr(portal_write, "send_manual",
+                        lambda *a, **k: calls.append("patch") or Action(status="failed", title=a[2], error="no"))
+    c.post("/confirm", content=f"payload={quote(payload)}&sig={sig}&csrf={csrf}&who=Layton")
+    assert calls == ["patch"]

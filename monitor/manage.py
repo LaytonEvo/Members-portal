@@ -99,6 +99,19 @@ async def confirm(request: Request):
     except portal_write.WriteRefused as ex:
         return _box("Not sent", f"<p>{e(str(ex))}</p>", 400)
     back = f"<p><a href='{e(p['back'])}'>Back to the list</a></p>"
+    if act.status == "confirmed" and kind == "deal_reprice":
+        # step 2 of the previewed change: bring the stored shop prices up to date
+        try:
+            ref = portal_write.apply("refresh", p["target"], p["title"], "manual", {}, f.get("who", ""))
+        except portal_write.WriteRefused as ex:
+            return _box("Price changed, refresh not sent", f"<p>The new portal price is saved. The refresh was not "
+                        f"sent: {e(str(ex))}</p>{back}")
+        if ref.status == "confirmed":
+            return _box("Done", f"<p>The portal confirmed the new price on <b>{e(act.title)}</b> and refreshed it "
+                                f"from Shopify.</p><p class=muted>{e(ref.error or '')}</p>{back}")
+        return _box("Price changed, refresh did not go through", f"<p>The new portal price is saved on "
+                    f"<b>{e(act.title)}</b>, but the refresh was not confirmed: {e(ref.error or '')}</p>"
+                    f"<p>Use Refresh from Shopify on the deal after the next check.</p>{back}")
     if act.status == "confirmed":
         if kind == "giveaway_save":
             _publish_terms(body)
@@ -107,6 +120,8 @@ async def confirm(request: Request):
         return _box("Not changed", f"<p>Nothing was changed. The portal said: {e(act.error or '')}</p>{back}")
     again = (" Pressing Back and approving this same preview again is safe: the portal will not create a second deal."
              if kind == "instant_create" else " Saving the same thing again is safe.")
+    if kind == "deal_reprice":
+        again += " The refresh step was not sent."
     return _box("Please check this one", f"<p>{e(act.error or '')}</p><p>It was not sent again automatically.{again}</p>{back}")
 
 
@@ -466,6 +481,195 @@ def public_terms(ym: str):
     return page(b["title"], f"<div class='wrap terms' style='max-width:760px'>{_terms_html(b, False)}</div>")
 
 
+# ------------------------------------------------------------------ repricing a member deal
+
+MEMBER_PCT = 15  # every paid member, per the portal's API document
+
+
+def _reprice_data(deal_id: str):
+    """The deal as the portal holds it, and the cheapest live shop price. Reads only."""
+    if not deal_id.isdigit():
+        return None, None
+    try:
+        deal = ReadOnlyPortal().agent_deal(int(deal_id))
+    except PortalError:
+        return None, None
+    if not deal:
+        return None, None
+    live = None
+    try:
+        product = Shop().product(_handle(deal.get("link") or ""))
+        if product:
+            live = min(v["price"] for v in product["variants"]) / 100
+    except Exception:
+        pass
+    return deal, live
+
+
+@router.get("/reprice")
+def reprice(request: Request, deal: str = ""):
+    if not signed_in(request):
+        return LOGIN
+    d, live = _reprice_data(deal)
+    if not d:
+        return _box("Not available", "<p>That deal could not be read from the portal.</p>", 404)
+    if live is None:
+        return _box("Shop price not found", "<p>The product could not be read from the shop, so a safe price cannot "
+                    "be worked out. Try Refresh from Shopify, or retire the deal.</p>", 400)
+    now_member = round(d["member_price"] * (100 - MEMBER_PCT) / 100, 2)
+    return _shell(f"Reprice: {d['title']}", f"""
+<div class=tiles><div class=tile><b>{_money(live)}</b><span>cheapest shop price today</span></div>
+<div class=tile><b>{_money(d['member_price'])}</b><span>portal price now</span></div>
+<div class=tile><b>{_money(now_member)}</b><span>members pay now ({MEMBER_PCT}% off the portal price)</span></div></div>
+<form class=card style="padding:16px;margin-top:14px" method=post action=/reprice/preview>
+<input type=hidden name=deal value={int(d['id'])}>
+<label>New portal price in pounds (members then get {MEMBER_PCT}% off this)
+<input name=price type=number step=0.01 min=0.01 max="{live}" required value="{live:g}"></label>
+<p class=muted>It cannot be above today's shop price of {_money(live)}: the portal refuses a markup. Set to the shop
+price, members save exactly {MEMBER_PCT}%. Lower it for a bigger saving.</p>
+<button style="max-width:220px">Preview</button></form>""")
+
+
+@router.post("/reprice/preview")
+async def reprice_preview(request: Request):
+    if not signed_in(request):
+        return LOGIN
+    f = await _form(request)
+    d, live = _reprice_data(f.get("deal", ""))
+    if not d or live is None:
+        return _box("Not available", "<p>That deal or its shop price could not be read.</p>", 400)
+    try:
+        price = round(float(f.get("price", "")), 2)
+    except ValueError:
+        return _box("Please fix this", "<p>Enter a price in pounds.</p>", 400)
+    back = f"/reprice?deal={int(d['id'])}"
+    if price > live:
+        return _box("Too high", f"<p>{_money(price)} is above today's shop price of {_money(live)}. The portal "
+                    f"would refuse it.</p><p><a href='{back}'>Go back</a></p>", 400)
+    if price == d["member_price"]:
+        return _box("Nothing to change", f"<p>That is the price the deal already has.</p><p><a href='{back}'>Go back</a></p>")
+    pays = round(price * (100 - MEMBER_PCT) / 100, 2)
+    saving = round((1 - pays / live) * 100, 1)
+    if saving < settings.min_saving_pct - 0.05:
+        return _box("Saving too small", f"<p>Members would save {saving:g}%, below the {settings.min_saving_pct:g}% "
+                    f"minimum.</p><p><a href='{back}'>Go back</a></p>", 400)
+    rows = [("Shop price today", _money(live)),
+            ("Portal price", f"{_money(d['member_price'])} → <b>{_money(price)}</b>"),
+            ("Members pay", f"<b>{_money(pays)}</b>, saving {saving:g}% on the shop price"),
+            ("Then", "Refresh from Shopify, so the prices shown match")]
+    note = ("Two steps are sent under this one approval: the new portal price, then a refresh from Shopify. "
+            "If the first is refused, the second is not sent. The figures are for the cheapest option; other sizes "
+            "or colours get the same percentage off their own shop price.")
+    if price > d["member_price"]:
+        note = "<b>This raises the price members pay.</b> " + note
+    return confirm_page(request, "deal_reprice", int(d["id"]), d["title"], {"member_price": price}, rows, note, back="/")
+
+
+# ------------------------------------------------------------------ monthly rewards
+
+TYPE_LABEL = {"DISCOUNT": "Money-off voucher", "LOYALTY_POINTS": "Loyalty points", "SHIPPING_PERK": "Shipping perk",
+              "COMPETITION_ENTRIES": "Extra giveaway entries"}
+TIER_LABEL = {"club_access": "Club Access", "evolution_pro": "Evolution Pro", "annual_pro": "Annual Pro"}
+
+
+def _reward_value(r: dict) -> str:
+    vals = r.get("values") or {}
+    if r.get("reward_type") == "SHIPPING_PERK":
+        return e(r.get("shipping_perk") or "Free shipping")
+    unit = {"LOYALTY_POINTS": " points", "COMPETITION_ENTRIES": " entries"}.get(r.get("reward_type"), "")
+    pre = "" if unit or r.get("discount_type") == "PERCENTAGE" else "£"
+    post = "%" if r.get("discount_type") == "PERCENTAGE" else unit
+    return " / ".join(f"{pre}{vals.get(t, 0):g}{post}" for t in portal_write.TIERS)
+
+
+@router.get("/rewards")
+def rewards(request: Request, ym: str = ""):
+    if not signed_in(request):
+        return LOGIN
+    now = datetime.now(settings.tz)
+    try:
+        items = ReadOnlyPortal().agent("monthly_rewards").get("rewards", [])
+    except PortalError as ex:
+        return _shell("Monthly rewards", f"<p class=err>Could not read rewards from the portal: {e(str(ex))}</p>", 502)
+    if not (len(ym) == 7 and ym[:4].isdigit() and ym[5:].isdigit() and 1 <= int(ym[5:]) <= 12):
+        ny, nm = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+        has_this = any(r["year"] == now.year and r["month"] == now.month and r.get("is_active") for r in items)
+        ym = f"{ny}-{nm:02d}" if has_this else f"{now.year}-{now.month:02d}"
+    y, m = int(ym[:4]), int(ym[5:])
+    cur = next((r for r in items if r["year"] == y and r["month"] == m), {})
+    vals = cur.get("values") or {}
+    warn = ""
+    if not any(r["year"] == now.year and r["month"] == now.month and r.get("is_active") for r in items):
+        warn = f"<p class=err>No active reward for {terms.MONTHS[now.month - 1]} {now.year}.</p>"
+    rows = []
+    for r in sorted(items, key=lambda r: (r["year"], r["month"]), reverse=True)[:12]:
+        rym = f"{r['year']}-{r['month']:02d}"
+        rows.append(f"<tr><td>{terms.MONTHS[r['month'] - 1]} {r['year']}<td class=t>{e(r['title'])}"
+                    f"<td>{e(TYPE_LABEL.get(r['reward_type'], r['reward_type']))}<td>{_reward_value(r)}"
+                    f"<td class='{'s-success' if r.get('is_active') else 'muted'}'>{'active' if r.get('is_active') else 'off'}"
+                    f"<td><a class=btn href='/rewards?ym={rym}'>Edit</a>")
+    topts = "".join(f"<option value={k} {'selected' if cur.get('reward_type', 'DISCOUNT') == k else ''}>{v}</option>"
+                    for k, v in TYPE_LABEL.items())
+    dopts = "".join(f"<option value={k} {'selected' if cur.get('discount_type', 'FIXED_AMOUNT') == k else ''}>{v}</option>"
+                    for k, v in (("FIXED_AMOUNT", "Pounds off"), ("PERCENTAGE", "Percent off")))
+    vin = "".join(f"<label>{TIER_LABEL[t]}<input name={t} type=number step=0.01 min=0 required "
+                  f"value=\"{vals.get(t, '')}\"></label>" for t in portal_write.TIERS)
+    return _shell("Monthly rewards", f"""{warn}
+<h2>{'Edit' if cur else 'Set up'} {terms.MONTHS[m - 1]} {y}</h2>
+<form class=card style="padding:16px" method=post action=/rewards/preview><div class=grid>
+<label>Month<input name=ym type=month required value="{ym}"></label>
+<label>Type<select name=reward_type>{topts}</select></label>
+<label>Title shown to members<input name=title required value="{e(cur.get('title') or '')}"></label>
+<label>Vouchers only: pounds or percent<select name=discount_type>{dopts}</select></label></div>
+<h2>What each membership level receives</h2>
+<p class=muted>All paid members now have the same benefits, so these would normally match. For a shipping perk enter 1 in each.</p>
+<div class=grid>{vin}
+<label>Shipping perks only: wording<input name=shipping_perk value="{e(cur.get('shipping_perk') or '')}" placeholder="Free next-day delivery"></label></div>
+<label>Description (optional)<input name=description value="{e(cur.get('description') or '')}"></label>
+<label>Image link (optional)<input name=image_url value="{e(cur.get('image_url') or '')}" placeholder="https://..."></label>
+<label>Active<select name=is_active><option value=1>Yes, members can claim it</option>
+<option value=0 {'selected' if cur and not cur.get('is_active') else ''}>No, switched off</option></select></label>
+<button style="max-width:220px">Preview</button></form>
+<h2>Rewards</h2><div class=card><div class=scroll style="border:0"><table>
+<tr><th>Month<th>Title<th>Type<th>Club / Pro / Annual<th>State<th></tr>{''.join(rows)}</table></div></div>""")
+
+
+@router.post("/rewards/preview")
+async def rewards_preview(request: Request):
+    if not signed_in(request):
+        return LOGIN
+    f = await _form(request)
+    ym = f.get("ym", "")
+    if not (len(ym) == 7 and ym[:4].isdigit() and ym[5:].isdigit()):
+        return _box("Please fix this", "<p>Choose a month.</p>", 400)
+    rtype = f.get("reward_type", "")
+    try:
+        vals = {t: float(f.get(t, "")) for t in portal_write.TIERS}
+    except ValueError:
+        return _box("Please fix this", "<p>Enter a value for each membership level.</p>", 400)
+    vals = {t: int(v) if v.is_integer() else v for t, v in vals.items()}
+    body = {"year": int(ym[:4]), "month": int(ym[5:]), "reward_type": rtype, "title": f.get("title", ""),
+            "values": vals, "is_active": f.get("is_active") != "0"}
+    if rtype == "DISCOUNT":
+        body["discount_type"] = "PERCENTAGE" if f.get("discount_type") == "PERCENTAGE" else "FIXED_AMOUNT"
+    if rtype == "SHIPPING_PERK" and f.get("shipping_perk"):
+        body["shipping_perk"] = f["shipping_perk"]
+    for k in ("description", "image_url"):
+        if f.get(k):
+            body[k] = f[k]
+    month = f"{terms.MONTHS[body['month'] - 1]} {body['year']}"
+    rows = [("Month", month), ("Type", e(TYPE_LABEL.get(rtype, rtype))), ("Title", e(body["title"])),
+            ("Club / Pro / Annual", f"<b>{_reward_value(body)}</b>"),
+            ("State", "Active: members can claim it" if body["is_active"] else "Switched off")]
+    note = "Saving the same month again replaces it. "
+    now = datetime.now(settings.tz)
+    if (body["year"], body["month"]) <= (now.year, now.month):
+        note += ("<b>This month has already started.</b> Members who have claimed keep what they claimed; "
+                 "anyone claiming from now gets the new reward.")
+    return confirm_page(request, "reward_save", body["year"] * 100 + body["month"], f"{month} reward: {body['title']}",
+                        body, rows, note, back=f"/rewards?ym={ym}")
+
+
 # ------------------------------------------------------------------ how it works
 
 SEV_LABEL = {"action": "Needs action", "warning": "Warning", "info": "Note"}
@@ -533,14 +737,18 @@ this month's giveaway and reward. Scheduled checks never change anything.</p>
 <h2>3. What can be changed from here</h2>
 <div class=three>
 {card("Member deals", ["Retire a deal (hidden, not deleted)", "Refresh a deal's prices from Shopify",
-                        "Refresh and reset the RRP shown"],
-      ["Change a member price", "Create or delete a deal"])}
+                        "Refresh and reset the RRP shown",
+                        f"Change the portal price, then refresh (never above the shop price, and members must save at least {settings.min_saving_pct:g}%)"],
+      ["Create or delete a deal"])}
 {card("Instant deals", ["Create from a shop product link", "Create hidden, then make visible",
                          "Edit discount, units and times before it starts", "Hide or show a deal"],
       ["Price below cost (the portal refuses, and the override cannot be sent)", "Edit units on a live deal", "Delete a deal"])}
 {card("Giveaways", ["Set up or edit a month's prize", "Draft, live or closed", "Build full and short terms for each one",
                      "Publish complete terms at a public link when live"],
       ["Go live with gaps in the terms", "Pick a winner (done in the portal admin)"])}
+{card("Monthly rewards", ["Set up or edit a month's reward", "Voucher, points, shipping perk or extra entries",
+                           "Switch a reward on or off"],
+      ["Voucher above £500 or 100%", "Change what members have already claimed"])}
 </div>
 
 <h2>4. Safeguards</h2>
@@ -556,7 +764,7 @@ this month's giveaway and reward. Scheduled checks never change anything.</p>
 
 <h2>5. Not covered yet</h2>
 <div class=three>
-{card("Not built", [], ["Monthly rewards", "Repricing member deals", "Member emails and texts",
+{card("Not built", [], ["Member emails and texts",
                           "Social posts for deals and giveaways", "Renewal and lapsed-member lists"])}
 {card("Not possible through the portal", [], ["Partnership codes", "Picking giveaway winners"])}
 {card("Waiting on a decision", [], ["Deal rules: minimum saving, margin, stock floor", "Solicitor review of the giveaway terms",

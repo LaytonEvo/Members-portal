@@ -47,6 +47,13 @@ Two more pages use the same form, preview, named approval steps:
   its terms have no gaps; complete terms for a live or closed giveaway are
   public at `/terms/YYYY-MM`.
 
+- **Monthly rewards** (`/rewards`): save a month's reward. Vouchers are capped
+  at £500 or 100% in the dashboard.
+- **Reprice** (`/reprice?deal=ID`, offered on no-saving deals): change a member
+  deal's portal price, then refresh it from Shopify, under one approval. The
+  new price cannot be above today's cheapest shop price, and members must still
+  save at least `MIN_SAVING_PCT`.
+
 The approver's name is sent as `X-Actor` so it appears in the portal's audit log.
 After an unclear reply the deal is read back (GET) to see whether the change landed.
 
