@@ -464,3 +464,101 @@ def public_terms(ym: str):
         r.status_code = 404
         return r
     return page(b["title"], f"<div class='wrap terms' style='max-width:760px'>{_terms_html(b, False)}</div>")
+
+
+# ------------------------------------------------------------------ how it works
+
+SEV_LABEL = {"action": "Needs action", "warning": "Warning", "info": "Note"}
+CHECK_SEV = {"deal_no_saving": "action", "deal_sold_out": "action", "deal_product_gone": "action",
+             "deal_ended": "action", "deal_low_saving": "action", "deal_price_missing": "action",
+             "deal_stored_rrp_wrong": "action", "giveaway_missing": "action", "giveaway_not_live": "action",
+             "reward_missing": "action", "deal_rrp_drift": "warning", "deal_unavailable": "warning",
+             "no_instant_deal": "warning", "shop_unreachable": "warning", "check_skipped": "warning"}
+
+
+@router.get("/how")
+def how(request: Request):
+    """What this dashboard does, built from the running code and settings so it cannot go out of date."""
+    if not signed_in(request):
+        return LOGIN
+    from .dashboard import CHECKS, OFFERS
+    on = settings.writes_enabled
+
+    def chip(ok: bool, yes: str, no: str) -> str:
+        return f"<span class='pill {'ok' if ok else 'bad'}'>{e(yes if ok else no)}</span>"
+
+    used = portal_write.sent_today()
+    tiles = [
+        (chip(on, "On", "Off"), "changes to the portal"),
+        (f"<b>{used} of {settings.max_writes_per_day}</b>", "changes used in the last 24 hours"),
+        (f"<b>{settings.run_at.strftime('%H:%M')}</b>", "daily check, UK time"),
+        (f"<b>{settings.min_saving_pct:g}%</b>", "minimum member saving"),
+        (chip(bool(settings.alert_webhook_url), "On", "Not set up"), "alerts when a check fails"),
+        (chip(bool(settings.agent_api_key), "On", "Skipped"), "instant deal, giveaway and reward checks"),
+    ]
+    rows = []
+    for key, (title, hint) in CHECKS.items():
+        if key in ("check_skipped", "shop_unreachable", "agent_list_short"):
+            continue
+        elsewhere = {"giveaway_missing": "Set up on the Giveaways page", "giveaway_not_live": "Set live on the Giveaways page",
+                     "no_instant_deal": "Create on the Instant deals page"}.get(key)
+        offers = (", ".join(portal_write.KINDS[k] for k in OFFERS.get(key, [])) or elsewhere
+                  or "<span class=muted>none: fix in the portal</span>")
+        rows.append(f"<tr><td class=t><b>{e(title)}</b><br><span class=muted>{e(hint)}</span>"
+                    f"<td>{SEV_LABEL[CHECK_SEV.get(key, 'info')]}<td class=t>{offers}")
+    steps = " → ".join(f"<span class=step>{s}</span>" for s in
+                       ("Form or button", "Preview: nothing sent", "Your name + Approve", "Sent once", "Logged"))
+
+    def card(title: str, can: list, cannot: list) -> str:
+        return (f"<div class=tile style='padding:16px'><b style='font-size:16px'>{title}</b>"
+                + "".join(f"<div class=yes>✓ {e(x)}</div>" for x in can)
+                + "".join(f"<div class=no>✕ {e(x)}</div>" for x in cannot) + "</div>")
+
+    return _shell("How this dashboard works", f"""
+<style>.step{{display:inline-block;background:#fff;border:1px solid #E1E5E1;border-radius:8px;padding:6px 10px;margin:3px 0;font-weight:600}}
+.yes{{color:#1F5E3B;margin-top:8px;font-size:14px}}.no{{color:#8A2A1F;margin-top:8px;font-size:14px}}
+.tile .pill{{font-size:18px}}.three{{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}}</style>
+<p class=muted>This page is built from the running code and settings, so it always describes what the dashboard does now.</p>
+<div class=tiles>{''.join(f"<div class=tile>{v}<span style='display:block;margin-top:6px'>{e(l)}</span></div>" for v, l in tiles)}</div>
+
+<h2>1. Every morning, automatically (read only)</h2>
+<p class=muted>Reads every live member deal, compares it with today's shop price and stock, and checks instant deals,
+this month's giveaway and reward. Scheduled checks never change anything.</p>
+<div class=card><div class=scroll style="border:0"><table>
+<tr><th>What it looks for<th>Shown as<th>Buttons offered</tr>{''.join(rows)}</table></div></div>
+
+<h2>2. Every change follows the same steps</h2>
+<p>{steps}</p>
+
+<h2>3. What can be changed from here</h2>
+<div class=three>
+{card("Member deals", ["Retire a deal (hidden, not deleted)", "Refresh a deal's prices from Shopify",
+                        "Refresh and reset the RRP shown"],
+      ["Change a member price", "Create or delete a deal"])}
+{card("Instant deals", ["Create from a shop product link", "Create hidden, then make visible",
+                         "Edit discount, units and times before it starts", "Hide or show a deal"],
+      ["Price below cost (the portal refuses, and the override cannot be sent)", "Edit units on a live deal", "Delete a deal"])}
+{card("Giveaways", ["Set up or edit a month's prize", "Draft, live or closed", "Build full and short terms for each one",
+                     "Publish complete terms at a public link when live"],
+      ["Go live with gaps in the terms", "Pick a winner (done in the portal admin)"])}
+</div>
+
+<h2>4. Safeguards</h2>
+<div class=three>
+{card("Before sending", ["Signed in with the shared password", "Exact change shown on a preview", "Approver's name required",
+                          "Every field checked against a fixed list"], [])}
+{card("When sending", ["Sent once, never retried automatically", f"At most {settings.max_writes_per_day} changes in 24 hours",
+                        "A repeated instant deal create cannot make a duplicate",
+                        "Unclear replies are checked by reading the deal back"], [])}
+{card("Afterwards", ["Logged here with name, change and result", "Logged in the portal's own audit log with your name",
+                      "Hourly watchdog checks the daily run happened"], [])}
+</div>
+
+<h2>5. Not covered yet</h2>
+<div class=three>
+{card("Not built", [], ["Monthly rewards", "Repricing member deals", "Member emails and texts",
+                          "Social posts for deals and giveaways", "Renewal and lapsed-member lists"])}
+{card("Not possible through the portal", [], ["Partnership codes", "Picking giveaway winners"])}
+{card("Waiting on a decision", [], ["Deal rules: minimum saving, margin, stock floor", "Solicitor review of the giveaway terms",
+                                      "Tracking of page views, logins and clicks"])}
+</div>""")

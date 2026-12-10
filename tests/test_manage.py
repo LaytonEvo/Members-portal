@@ -97,7 +97,7 @@ def test_terms_gaps_and_public_page():
 def test_pages_need_sign_in():
     setup()
     c = TestClient(app, follow_redirects=False)
-    for path in ("/instant", "/giveaway", "/giveaway/settings", "/giveaway/terms?ym=2026-12"):
+    for path in ("/instant", "/giveaway", "/how", "/giveaway/settings", "/giveaway/terms?ym=2026-12"):
         assert c.get(path).status_code == 303
     assert c.post("/confirm", content="x=1").status_code == 303
 
@@ -146,3 +146,12 @@ def test_instant_preview_builds_request_from_shop_product(monkeypatch):
     assert body == {"shopify_product_id": "555", "discount_percent": 40, "qty": 5,
                     "start": "2026-12-12T08:00:00Z", "status": "INACTIVE"}
     assert c.post("/instant/preview", content="link=ping-bag&discount=95&qty=5&start=2026-12-12T08%3A00").status_code == 400
+
+
+def test_how_page_reflects_live_settings():
+    setup()
+    c = signed_in_client()
+    on = c.get("/how").text
+    assert "Refresh from Shopify" in on and ">On<" in on and "0 of 30" in on
+    object.__setattr__(settings, "writes_enabled", False)
+    assert ">Off<" in c.get("/how").text

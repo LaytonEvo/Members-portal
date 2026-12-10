@@ -51,7 +51,7 @@ SEV = {"action": ("Needs action", "#B3261E", "#FCEEEC"), "warning": ("Warnings",
        "info": ("Notes", "#3B5B7A", "#EAF1F8")}
 
 NAV = ("<div class=nav><a href=/>Member deals</a> · <a href=/instant>Instant deals</a> · "
-       "<a href=/giveaway>Giveaways</a> · <a href=/logout>Sign out</a></div>")
+       "<a href=/giveaway>Giveaways</a> · <a href=/how>How it works</a> · <a href=/logout>Sign out</a></div>")
 
 CSS = """
 *{box-sizing:border-box}body{margin:0;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
